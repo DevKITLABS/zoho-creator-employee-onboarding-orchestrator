@@ -1,0 +1,197 @@
+employeeId = input.Employee_ID;
+
+employeeData = Employee_Onboarding[ID == employeeId];
+
+if(employeeData.count() == 0)
+{
+	info "Employee record not found";
+	return;
+}
+
+fullName = ifnull(employeeData.Full_Name,"");
+email = ifnull(employeeData.Email,"");
+department = ifnull(employeeData.Department,"");
+designation = ifnull(employeeData.Designation,"");
+joiningDate = employeeData.Joining_Date;
+salary = ifnull(employeeData.CTC,0);
+location = ifnull(employeeData.Location,"");
+managerEmail = ifnull(employeeData.Reporting_Manager_Email,"");
+peopleEmployeeId = "";
+validationErrors = List();
+processLogs = List();
+assetList = List();
+
+
+// Validate mandatory fields
+
+if(fullName == "")
+{
+	validationErrors.add("Employee name missing");
+}
+
+if(email == "")
+{
+	validationErrors.add("Employee email missing");
+}
+
+
+// Department asset allocation logic
+
+if(department == "Engineering")
+{
+	assetList.add("Laptop");
+	assetList.add("Git Access");
+	assetList.add("VPN Access");
+}
+
+if(department == "Design")
+{
+	assetList.add("MacBook");
+	assetList.add("Figma License");
+}
+
+if(department == "HR")
+{
+	assetList.add("HRMS Access");
+}
+
+
+// Create employee in Zoho People
+
+peoplePayload = Map();
+peoplePayload.put("firstName",fullName);
+peoplePayload.put("emailID",email);
+peoplePayload.put("department",department);
+peoplePayload.put("designation",designation);
+
+peopleResponse = invokeurl
+[
+	url :"https://people.zoho.in/people/api/forms/employee/insertRecord"
+	type :POST
+	parameters:peoplePayload
+	connection:"zohopeople"
+];
+
+if(peopleResponse.containKey("response"))
+{
+	peopleEmployeeId = peopleResponse.get("response").get("result").get("pkId");
+	processLogs.add("Employee synced to Zoho People");
+}
+else
+{
+	validationErrors.add("Zoho People sync failed");
+}
+
+
+// Create IT provisioning requests
+
+for each asset in assetList
+{
+	insert into IT_Provisioning
+	[
+		Employee = employeeId
+		Asset_Name = asset
+		Status = "Pending"
+	]
+}
+
+
+// Background verification API
+
+verificationPayload = Map();
+verificationPayload.put("employee_name",fullName);
+verificationPayload.put("email",email);
+
+verificationResponse = invokeurl
+[
+	url :"https://hrverify.example.com/api/background-check"
+	type :POST
+	parameters:verificationPayload
+	headers:{"Authorization":"Bearer hr_token"}
+];
+
+if(verificationResponse.get("status") == "initiated")
+{
+	processLogs.add("Background verification initiated");
+}
+else
+{
+	validationErrors.add("Background verification failed");
+}
+
+
+// Payroll sync logic
+
+payrollPayload = Map();
+payrollPayload.put("employee_name",fullName);
+payrollPayload.put("salary",salary);
+payrollPayload.put("joining_date",joiningDate);
+
+payrollResponse = invokeurl
+[
+	url :"https://payroll.example.com/api/employees/create"
+	type :POST
+	parameters:payrollPayload
+	headers:{"Authorization":"Bearer payroll_token"}
+];
+
+if(payrollResponse.get("success") == true)
+{
+	processLogs.add("Payroll profile created");
+}
+else
+{
+	validationErrors.add("Payroll sync failed");
+}
+
+
+// Approval routing
+
+if(salary >= 2000000)
+{
+	insert into Approval_Queue
+	[
+		Employee = employeeId
+		Approval_Type = "Executive Approval"
+		Status = "Pending"
+	]
+}
+
+
+// Welcome email
+
+sendmail
+[
+	from : zoho.adminuserid
+	to : email
+	subject : "Welcome to the Company"
+	message : "Dear " + fullName + ", your onboarding process has started."
+];
+
+
+// Final status update
+
+if(validationErrors.isEmpty())
+{
+	employeeData.Onboarding_Status = "Completed";
+	employeeData.Process_Remarks = processLogs.toString();
+}
+else
+{
+	employeeData.Onboarding_Status = "Failed";
+	employeeData.Process_Remarks = validationErrors.toString();
+}
+
+
+// Audit log
+
+insert into Onboarding_Audit_Logs
+[
+	Employee_Name = fullName
+	Department = department
+	Process_Status = employeeData.Onboarding_Status
+	Process_Logs = processLogs.toString()
+	Error_Logs = validationErrors.toString()
+]
+
+info "Employee Onboarding Orchestrator Executed";
